@@ -9,6 +9,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- 上部: コントロール -->
@@ -42,6 +43,8 @@
             <Border Grid.Column="0" BorderThickness="1" BorderBrush="#4A4A4A" Background="#000000">
                 <Grid>
                     <Image Name="imagePreview" Stretch="Uniform"/>
+                    <!-- 歪みグリッド(プレビューだけに重ねる。NDI・流星検出の映像には入らない) -->
+                    <Image Name="imageDistortionGrid" Stretch="Uniform" IsHitTestVisible="False" Visibility="Collapsed"/>
                 </Grid>
             </Border>
 
@@ -269,6 +272,31 @@
                          TickFrequency="1" VerticalAlignment="Center" Margin="5,0,0,0" ValueChanged="OverlayStyle_Changed"/>
                 <TextBlock Name="labelOverlayMarginY" Text="12px" FontSize="11" Width="34" VerticalAlignment="Center" Margin="4,0,0,0"/>
             </StackPanel>
+        </Border>
+
+        <!-- 天体位置(数秒の平均画像をプレートソルブし、写っている天体をプレビューと NDI に重ねる) -->
+        <Border Grid.Row="5" BorderThickness="1" BorderBrush="#4A4A4A" Margin="12,0,12,12" Padding="10,6" Background="{StaticResource PanelBackgroundBrush}">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Label Padding="0" VerticalAlignment="Center" FontSize="12">天体位置:</Label>
+                    <Button Name="buttonSkyLocate" Content="位置を特定" Width="80" Height="24" Margin="8,0,0,0" Padding="0"
+                            Click="ButtonSkyLocate_Click"
+                            ToolTip="映像を数秒平均して ASTAP で位置を調べ、写っている天体の名前を重ねる(キャプチャ・ストリーミング・ファイルの動作中のみ)"/>
+                    <Button Name="buttonSkyCalibrate" Content="歪みを測定" Width="80" Height="24" Margin="6,0,0,0" Padding="0"
+                            Click="ButtonSkyCalibrate_Click"
+                            ToolTip="星の多い晴れた空で一度実行すると、カメラとレンズの組み合わせの歪み(広角レンズで画面の端の天体がずれる)を求めて保存し、以降の位置の特定で補正する"/>
+                    <CheckBox Name="checkBoxSkyAnnotation" Content="表示" VerticalAlignment="Center" FontSize="12" Margin="10,0,0,0"
+                              Checked="CheckBoxSkyAnnotation_Changed" Unchecked="CheckBoxSkyAnnotation_Changed"
+                              ToolTip="天体の名前をプレビューと NDI 出力に重ねる(流星検出には影響しない)"/>
+                    <CheckBox Name="checkBoxDistortionGrid" Content="歪みグリッド" VerticalAlignment="Center" FontSize="12" Margin="10,0,0,0"
+                              Checked="CheckBoxDistortionGrid_Changed" Unchecked="CheckBoxDistortionGrid_Changed"
+                              ToolTip="測定したレンズの歪みを格子で表示する(プレビューのみ。NDI 出力・流星検出には入らない)"/>
+                    <Button Name="buttonSkySettings" Content="カメラ・レンズ..." Width="100" Height="24" Margin="12,0,0,0" Padding="0"
+                            Click="ButtonSkySettings_Click"/>
+                    <TextBlock Name="labelSkyOptics" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                </StackPanel>
+                <TextBlock Name="labelSkyStatus" FontSize="12" VerticalAlignment="Center" Margin="16,0,0,0" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
         </Border>
     </Grid>
 </Window>

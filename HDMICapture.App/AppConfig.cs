@@ -1,6 +1,10 @@
+using HDMICapture.Core.Astrometry;
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace HDMICapture.App
 {
@@ -23,6 +27,45 @@ namespace HDMICapture.App
         public double NumberedExportFontScale { get; set; } = 1.0;
         public int NumberedExportMarginX { get; set; } = 20;
         public int NumberedExportMarginY { get; set; } = 20;
+
+        // 天体位置(プレートソルブ)とアノテーション
+        public List<CameraProfile> Cameras { get; set; } = CameraProfile.Presets();
+        public List<LensProfile> Lenses { get; set; } = LensProfile.Presets();
+        public string? SelectedCameraName { get; set; }
+        public string? SelectedLensName { get; set; }
+        public string AstapPath { get; set; } = AstapSolver.DefaultPath;
+        public int SkyStackSeconds { get; set; } = 5;
+        public int SkyMinStars { get; set; } = 30;
+        /// <summary>表示する恒星の数（明るい順）と、メシエ・NGC/IC などの数。</summary>
+        public int SkyMaxStars { get; set; } = 25;
+        public int SkyMaxDeepSky { get; set; } = 20;
+        public bool SkyAnnotationVisible { get; set; } = true;
+        /// <summary>歪みグリッドをプレビューに重ねる。</summary>
+        public bool DistortionGridVisible { get; set; }
+        /// <summary>カメラとレンズの組み合わせごとの、キャリブレーションで求めた歪み。</summary>
+        public List<LensDistortion> LensDistortions { get; set; } = new();
+
+        /// <summary>カメラとレンズの組み合わせの歪み（未測定なら null）。</summary>
+        public LensDistortion? FindDistortion(string? cameraName, string? lensName) =>
+            LensDistortions.LastOrDefault(d => d.CameraName == cameraName && d.LensName == lensName);
+
+        /// <summary>歪みを保存する（同じ組み合わせの古いものは置き換える）。</summary>
+        public void SetDistortion(LensDistortion distortion)
+        {
+            LensDistortions.RemoveAll(d => d.CameraName == distortion.CameraName && d.LensName == distortion.LensName);
+            LensDistortions.Add(distortion);
+        }
+
+        public void RemoveDistortion(string? cameraName, string? lensName) =>
+            LensDistortions.RemoveAll(d => d.CameraName == cameraName && d.LensName == lensName);
+
+        // 選択中のカメラ・レンズ(名前が見つからなければ先頭)。
+        [JsonIgnore]
+        public CameraProfile? SelectedCamera =>
+            Cameras.FirstOrDefault(c => c.Name == SelectedCameraName) ?? Cameras.FirstOrDefault();
+        [JsonIgnore]
+        public LensProfile? SelectedLens =>
+            Lenses.FirstOrDefault(l => l.Name == SelectedLensName) ?? Lenses.FirstOrDefault();
     }
 
     public static class AppConfig

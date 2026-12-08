@@ -8,7 +8,21 @@ namespace HDMICapture.App
         public App()
         {
             InitializeNDIPath();
+            DisableMsmfHardwareTransforms();
             DispatcherUnhandledException += App_DispatcherUnhandledException;
+        }
+
+        // OpenCVのMSMFバックエンドは既定でハードウェア変換(DXVA)を使うが、これが有効だと
+        // デバイスのオープンに約2.5秒、解像度・FPSのSetに1回あたり約2秒かかり、
+        // 「開始」からプレビュー表示まで9秒前後待たされていた(実測)。無効にすると
+        // オープン約0.4秒・Setはほぼ0秒になる。OpenCVが最初にMSMFを使う前に
+        // 設定する必要があるため、アプリ起動直後に行う。利用者が環境変数で明示的に
+        // 指定している場合はそちらを優先する。
+        private static void DisableMsmfHardwareTransforms()
+        {
+            const string name = "OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS";
+            if (Environment.GetEnvironmentVariable(name) == null)
+                Environment.SetEnvironmentVariable(name, "0");
         }
 
         // ダイアログ等の未処理例外でアプリ全体が落ちるのを防ぐ。

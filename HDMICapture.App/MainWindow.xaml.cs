@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -10,6 +11,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using HDMICapture.Core;
+using HDMICapture.Core.Astrometry;
 
 namespace HDMICapture.App
 {
@@ -68,6 +70,14 @@ namespace HDMICapture.App
         // 複数選択のうち、プレビューに表示している項目。
         private DetectionListItem? _reviewPrimary;
 
+        // 天体位置: 映像の加算平均 → プレートソルブ → アノテーションをプレビューと NDI に重ねる。
+        private readonly FrameStacker _frameStacker = new();
+        private readonly SkyAnnotationOverlay _skyOverlay = new();
+        private System.Threading.CancellationTokenSource? _skyLocateCts;
+        private SkyMeasurement? _lastSkyMeasurement;
+        private volatile int _lastFrameWidth;
+        private volatile int _lastFrameHeight;
+
         private Window? _enlargedPreviewWindow;
         private Image? _enlargedPreviewImage;
         private MediaElement? _enlargedPreviewMedia;
@@ -96,6 +106,7 @@ namespace HDMICapture.App
             // 連続性が途切れたら、飛行機の疑いで黄色にしたオーバーレイを通常色へ戻す。
             _meteorController.AircraftSuspicionCleared += (s, e) => _overlayRenderer.SetHighlight(false);
             _meteorController.ErrorOccurred += MeteorController_ErrorOccurred;
+            _frameStacker.Completed += FrameStacker_Completed;
 
             RestoreSettings();
         }
@@ -119,6 +130,11 @@ namespace HDMICapture.App
 
                 checkBoxAudioEnabled.IsChecked = _appSettings.AudioEnabled;
                 checkBoxMeteorDetection.IsChecked = _appSettings.MeteorDetectionEnabled;
+                checkBoxSkyAnnotation.IsChecked = _appSettings.SkyAnnotationVisible;
+                _skyOverlay.Enabled = _appSettings.SkyAnnotationVisible;
+                checkBoxDistortionGrid.IsChecked = _appSettings.DistortionGridVisible;
+                UpdateSkyOpticsLabel();
+                UpdateDistortionGrid();
 
                 int exposureIndex = Math.Clamp(_appSettings.ExposureSeconds - 1, 0, 4);
                 comboBoxExposure.SelectedIndex = exposureIndex;
@@ -361,19 +377,36 @@ namespace HDMICapture.App
             }
         }
 
-        private void ButtonStart_Click(object sender, RoutedEventArgs e)
+        private async void ButtonStart_Click(object sender, RoutedEventArgs e)
         {
             if (radioModeFile.IsChecked == true)
                 StartFileMode();
             else if (radioModeStreaming.IsChecked == true)
-                StartStreamingMode();
+                await StartStreamingMode();
             else if (radioModeAtomCam.IsChecked == true)
                 StartAtomCamMode();
             else
-                StartCaptureMode();
+                await StartCaptureMode();
         }
 
-        private void StartCaptureMode()
+        // FPS実測(約3秒)の間、UIを「開始中」にして操作を止める。実測はバックグラウンドで
+        // 行うため、この間もプレビューは表示される(NDI送出・流星検出は実測後に開始)。
+        private void SetStartingUi(string captureInfo)
+        {
+            labelStatus.Text = "● 開始中";
+            statusBorder.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(255, 179, 0)); // Amber
+            labelCaptureInfo.Text = captureInfo;
+            buttonStart.IsEnabled = false;
+            buttonStop.IsEnabled = true;
+            comboBoxDevices.IsEnabled = false;
+            textBoxRtspUrl.IsEnabled = false;
+            radioModeCapture.IsEnabled = false;
+            radioModeFile.IsEnabled = false;
+            radioModeStreaming.IsEnabled = false;
+            radioModeAtomCam.IsEnabled = false;
+        }
+
+        private async Task StartCaptureMode()
         {
             if (comboBoxDevices.SelectedItem == null)
             {
@@ -404,7 +437,14 @@ namespace HDMICapture.App
                 // (キャプチャカードやドライバによっては常に既定値を返す等)。
                 // 開始直後の実フレーム到着間隔を実測し、その値を内部処理(流星検出の
                 // 露出ウィンドウ・タイムコード)・NDI出力・プレビューで共通の基準FPSとして使う。
-                double fps = MeasureInputFps(_videoSource, declaredFps);
+                // 実測はUIスレッドを止めないようバックグラウンドで行う。
+                var source = _videoSource;
+                SetStartingUi($"キャプチャー: {width}x{height} (FPS計測中...)");
+                double fps = await Task.Run(() => MeasureInputFps(source, declaredFps));
+
+                // 計測中に停止された(またはウィンドウが閉じられた)場合は、ここで中止する。
+                if (!ReferenceEquals(_videoSource, source) || !source.IsRunning)
+                    return;
 
                 // Initialize NDI sender with actual device resolution and measured FPS
                 string ndiName = textBoxNDIName.Text;
@@ -470,7 +510,8 @@ namespace HDMICapture.App
             catch (Exception ex)
             {
                 MessageBox.Show($"エラーが発生しました:\n{ex.Message}", "エラー", MessageBoxButton.OK, MessageBoxImage.Error);
-                Cleanup();
+                // 「開始中」の表示で操作を止めている場合があるため、停止状態のUIへ戻す。
+                StopAndResetUi();
             }
         }
 
@@ -703,7 +744,7 @@ namespace HDMICapture.App
             });
         }
 
-        private void StartStreamingMode()
+        private async Task StartStreamingMode()
         {
             string url = textBoxRtspUrl.Text.Trim();
             if (string.IsNullOrWhiteSpace(url) || !url.Contains("://"))
@@ -732,7 +773,12 @@ namespace HDMICapture.App
                 double declaredFps = streamSource.ActualFrameRate > 0 ? streamSource.ActualFrameRate : 30.0;
 
                 // キャプチャモードと同様、申告FPSを鵜呑みにせず実測して標準フレームレートに丸める。
-                double fps = MeasureInputFps(_videoSource, declaredFps);
+                var source = _videoSource;
+                SetStartingUi($"ストリーミング: {width}x{height} (FPS計測中...)");
+                double fps = await Task.Run(() => MeasureInputFps(source, declaredFps));
+
+                if (!ReferenceEquals(_videoSource, source) || !source.IsRunning)
+                    return;
 
                 // ストリーミングモードもキャプチャモードと同様にNDIへ送出する。
                 string ndiName = textBoxNDIName.Text;
@@ -778,7 +824,7 @@ namespace HDMICapture.App
             catch (Exception ex)
             {
                 MessageBox.Show($"エラーが発生しました:\n{ex.Message}", "エラー", MessageBoxButton.OK, MessageBoxImage.Error);
-                Cleanup();
+                StopAndResetUi();
             }
         }
 
@@ -852,6 +898,11 @@ namespace HDMICapture.App
                 _meteorDetectionActive = false;
                 _meteorController.Reset();
                 _overlayRenderer.Clear();
+
+                // 停止したら天体位置の解析も止め、古い位置のアノテーションは消す(次に開始したときには空がずれている)。
+                CancelSkyLocate();
+                _skyOverlay.Clear();
+                labelSkyStatus.Text = "";
             }
             catch (Exception ex)
             {
@@ -896,6 +947,14 @@ namespace HDMICapture.App
             // 大きなファイルでも未処理フレームがメモリ上に溜まり続けるのを防ぐ。
             // オーバーレイ焼き込みより前に行う: 検出アルゴリズムには
             // オーバーレイの写っていない生のフレームを渡すため。
+            _lastFrameWidth = e.Width;
+            _lastFrameHeight = e.Height;
+
+            // 天体位置の加算平均(「位置を特定」の後の数秒だけ)。流星検出と同じく、
+            // オーバーレイを描く前の生のフレームを使う(その場でグレースケールにコピーする)。
+            if (e.FrameData.Length > 0)
+                _frameStacker.Add(e.FrameData, e.Width, e.Height, new DateTime(e.Timestamp));
+
             if (_meteorDetectionActive && e.FrameData.Length > 0)
             {
                 try
@@ -907,11 +966,16 @@ namespace HDMICapture.App
                 {
                     System.Diagnostics.Debug.WriteLine($"流星検出エラー: {ex.Message}");
                 }
-
-                // 検出件数・時刻のオーバーレイをフレームバッファへ直接焼き込む。
-                // NDI送信・プレビュー表示の両方が同じバッファを参照するため、両方に反映される。
-                _overlayRenderer.ApplyToFrame(e.FrameData, e.Width, e.Height);
             }
+
+            // 天体のアノテーション(流星検出・加算平均に生のフレームを渡した後なので、それらには写らない)。
+            if (e.FrameData.Length > 0)
+                _skyOverlay.ApplyToFrame(e.FrameData, e.Width, e.Height);
+
+            // 検出件数・時刻のオーバーレイをフレームバッファへ直接焼き込む(アノテーションより手前に見えるよう後から描く)。
+            // NDI送信・プレビュー表示の両方が同じバッファを参照するため、両方に反映される。
+            if (_meteorDetectionActive && e.FrameData.Length > 0)
+                _overlayRenderer.ApplyToFrame(e.FrameData, e.Width, e.Height);
 
             // Send frame via NDI if initialized
             if (_ndiSender != null && e.FrameData.Length > 0)
@@ -1627,6 +1691,287 @@ namespace HDMICapture.App
             }
         }
 
+        // ===== 天体位置(プレートソルブとアノテーション) =====
+
+        private bool IsSkyLocating => _skyLocateCts != null;
+        // 今回の解析がキャリブレーション（歪みの測定）か
+        private bool _skyCalibrating;
+
+        private void ButtonSkyLocate_Click(object sender, RoutedEventArgs e) => StartSkyLocate(calibrate: false);
+
+        private void ButtonSkyCalibrate_Click(object sender, RoutedEventArgs e) => StartSkyLocate(calibrate: true);
+
+        private void StartSkyLocate(bool calibrate)
+        {
+            // 解析中にもう一度押したら中止する
+            if (IsSkyLocating)
+            {
+                CancelSkyLocate();
+                labelSkyStatus.Text = "中止しました";
+                return;
+            }
+            if (_videoSource == null || !_videoSource.IsRunning)
+            {
+                labelSkyStatus.Text = "映像の動作中に実行してください";
+                return;
+            }
+            if (_appSettings.SelectedLens?.Projection == LensProjection.Fisheye)
+            {
+                labelSkyStatus.Text = "魚眼レンズは位置特定に対応していません（カメラ・レンズ設定を確認してください）";
+                return;
+            }
+
+            double fps = _captureFps > 0 ? _captureFps : 30.0;
+            int seconds = Math.Clamp(_appSettings.SkyStackSeconds, 1, 60);
+            int frames = Math.Max(1, (int)Math.Round(seconds * fps));
+
+            _skyLocateCts = new System.Threading.CancellationTokenSource();
+            _skyCalibrating = calibrate;
+            SetSkyButtonsRunning(true);
+            labelSkyStatus.Text = $"映像を {seconds} 秒間平均しています{(calibrate ? "（歪みの測定）" : "")}...";
+            _frameStacker.Start(frames);
+        }
+
+        private void CancelSkyLocate()
+        {
+            _frameStacker.Cancel();
+            _skyLocateCts?.Cancel();
+            _skyLocateCts?.Dispose();
+            _skyLocateCts = null;
+            SetSkyButtonsRunning(false);
+        }
+
+        // 解析中は押したボタンを「中止」にし、もう一方は押せなくする
+        private void SetSkyButtonsRunning(bool running)
+        {
+            buttonSkyLocate.Content = running && !_skyCalibrating ? "中止" : "位置を特定";
+            buttonSkyCalibrate.Content = running && _skyCalibrating ? "中止" : "歪みを測定";
+            buttonSkyLocate.IsEnabled = !running || !_skyCalibrating;
+            buttonSkyCalibrate.IsEnabled = !running || _skyCalibrating;
+        }
+
+        // 加算平均が終わったとき(キャプチャのスレッド)。解析は UI スレッドから非同期で行う。
+        private void FrameStacker_Completed(object? sender, FrameStackCompletedEventArgs e)
+        {
+            Dispatcher.BeginInvoke(async () =>
+            {
+                var cts = _skyLocateCts;
+                if (cts == null)
+                {
+                    e.Average.Dispose();
+                    return;
+                }
+                await RunSkyLocateAsync(e, cts);
+            });
+        }
+
+        private async Task RunSkyLocateAsync(FrameStackCompletedEventArgs stack, System.Threading.CancellationTokenSource cts)
+        {
+            int width = stack.Average.Width, height = stack.Average.Height;
+            double? fovHeight = null;
+            var cam = _appSettings.SelectedCamera;
+            var lens = _appSettings.SelectedLens;
+            if (cam != null && lens != null)
+                fovHeight = FieldOfView.Compute(cam, lens, width, height)?.HeightDeg;
+            bool calibrate = _skyCalibrating;
+
+            var options = new SkyLocateOptions
+            {
+                AstapPath = _appSettings.AstapPath,
+                FovHeightDeg = fovHeight,
+                MinStars = _appSettings.SkyMinStars,
+                MaxStars = _appSettings.SkyMaxStars,
+                MaxDeepSky = _appSettings.SkyMaxDeepSky,
+                Distortion = _appSettings.FindDistortion(cam?.Name, lens?.Name),
+                Calibrate = calibrate,
+                CameraName = cam?.Name ?? "",
+                LensName = lens?.Name ?? "",
+            };
+            string? maskPath = _appSettings.MaskFilePath;
+            labelSkyStatus.Text = calibrate
+                ? $"歪みを測定しています（{stack.FrameCount} フレームの平均、数十秒かかることがあります）..."
+                : $"位置を解析しています（{stack.FrameCount} フレームの平均）...";
+
+            try
+            {
+                var token = cts.Token;
+                var result = await Task.Run(async () =>
+                {
+                    using var average = stack.Average;
+                    using var mask = LoadSkyMask(maskPath, width, height);
+                    return await SkyLocator.LocateAsync(average, mask, options, token);
+                }, token);
+
+                if (!ReferenceEquals(_skyLocateCts, cts)) return;   // 途中で中止・停止された
+
+                if (result.Calibration is { } calibration)
+                {
+                    _appSettings.SetDistortion(calibration);
+                    AppConfig.Save(_appSettings);
+                    UpdateSkyOpticsLabel();
+                    UpdateDistortionGrid();
+                }
+
+                if (result.Success && result.Solve?.Wcs is { } wcs)
+                {
+                    var solve = result.Solve;
+                    double fovW = result.FrameFieldWidthDeg ?? 0, fovH = result.FrameFieldHeightDeg ?? 0;
+                    string time = stack.EndTime.ToString("HH:mm:ss");
+                    string caption = $"Solved {time}  RA {FormatRaHm(solve.CenterRaDeg ?? 0)}  Dec {solve.CenterDecDeg:+0.0;-0.0}  FOV {fovW:F0}x{fovH:F0} deg";
+                    _skyOverlay.SetResult(result.Annotations, width, height, caption);
+                    _lastSkyMeasurement = new SkyMeasurement(fovW, fovH, solve.PixelScaleArcsec ?? 0, width, height);
+                    string distortion = result.Calibration is { } c
+                        ? $"歪みを測定・保存しました（恒星 {c.MatchedStars} 個、残差 {c.RmsPx:F1}px、画面の隅で {c.CornerShiftPx(width, height):F0}px の補正）。"
+                        : result.Distortion != null ? "歪み補正あり、" : "歪み補正なし、";
+                    labelSkyStatus.Text =
+                        distortion +
+                        $"{time} の位置: 中心 赤経 {FormatRaHm(solve.CenterRaDeg ?? 0)} 赤緯 {solve.CenterDecDeg:+0.0;-0.0}°、" +
+                        $"画角 {fovW:F1}°×{fovH:F1}°、天体 {result.Annotations.Count} 個、{result.Check}" +
+                        $"（星 {result.StarCount} 個、{solve.ElapsedMs / 1000.0:F1} 秒）" +
+                        (result.Message != "解けました" ? $" {result.Message}" : "");
+                }
+                else
+                {
+                    labelSkyStatus.Text = result.Message +
+                        (result.StackImagePath != null ? $"（平均画像: {result.StackImagePath}）" : "");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // 中止・停止(表示は呼び出し側で更新済み)
+            }
+            catch (Exception ex)
+            {
+                if (ReferenceEquals(_skyLocateCts, cts))
+                    labelSkyStatus.Text = $"位置の特定に失敗しました: {ex.Message}";
+            }
+            finally
+            {
+                if (ReferenceEquals(_skyLocateCts, cts))
+                {
+                    _skyLocateCts = null;
+                    cts.Dispose();
+                    SetSkyButtonsRunning(false);
+                }
+            }
+        }
+
+        // 流星検出のマスク(白が除外)を、カメラの表示や地上の景色を星と誤認しないために流用する。
+        private static OpenCvSharp.Mat? LoadSkyMask(string? path, int width, int height)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path)) return null;
+            var mask = OpenCvSharp.Cv2.ImRead(path, OpenCvSharp.ImreadModes.Grayscale);
+            if (mask.Empty() || mask.Width != width || mask.Height != height)
+            {
+                mask.Dispose();
+                return null;
+            }
+            OpenCvSharp.Cv2.Threshold(mask, mask, 127, 255, OpenCvSharp.ThresholdTypes.Binary);
+            return mask;
+        }
+
+        private static string FormatRaHm(double raDeg)
+        {
+            double h = (raDeg / 15 % 24 + 24) % 24;
+            int hh = (int)h;
+            int mm = (int)Math.Round((h - hh) * 60);
+            if (mm == 60) { mm = 0; hh = (hh + 1) % 24; }
+            return $"{hh:00}h{mm:00}m";
+        }
+
+        private void CheckBoxSkyAnnotation_Changed(object sender, RoutedEventArgs e)
+        {
+            _skyOverlay.Enabled = checkBoxSkyAnnotation.IsChecked == true;
+            if (_isRestoringSettings) return;
+            _appSettings.SkyAnnotationVisible = checkBoxSkyAnnotation.IsChecked == true;
+            AppConfig.Save(_appSettings);
+        }
+
+        private void ButtonSkySettings_Click(object sender, RoutedEventArgs e)
+        {
+            var window = new CameraLensWindow(_appSettings, _lastFrameWidth, _lastFrameHeight, _lastSkyMeasurement) { Owner = this };
+            if (window.ShowDialog() == true)
+                UpdateSkyOpticsLabel();
+                UpdateDistortionGrid();
+        }
+
+        // 選択中のカメラ・レンズと、計算した画角(映像が無ければ 1920×1080 として)を表示する。
+        private void CheckBoxDistortionGrid_Changed(object sender, RoutedEventArgs e)
+        {
+            UpdateDistortionGrid();
+            if (_isRestoringSettings) return;
+            _appSettings.DistortionGridVisible = checkBoxDistortionGrid.IsChecked == true;
+            AppConfig.Save(_appSettings);
+        }
+
+        // 選択中のカメラ・レンズの歪みで曲げた格子を、プレビューの上の Image に描く（WPF が描くので映像の処理には負荷がかからない）
+        private void UpdateDistortionGrid()
+        {
+            var d = _appSettings.FindDistortion(_appSettings.SelectedCamera?.Name, _appSettings.SelectedLens?.Name);
+            if (checkBoxDistortionGrid.IsChecked != true || d == null)
+            {
+                imageDistortionGrid.Source = null;
+                imageDistortionGrid.Visibility = Visibility.Collapsed;
+                checkBoxDistortionGrid.ToolTip = d == null
+                    ? "歪みが未測定です(「歪みを測定」を一度実行してください)"
+                    : "測定したレンズの歪みを格子で表示する(プレビューのみ。NDI 出力・流星検出には入らない)";
+                return;
+            }
+            int w = _lastFrameWidth > 0 && d.IsApplicable(_lastFrameWidth, _lastFrameHeight) ? _lastFrameWidth : d.FrameWidth;
+            int h = _lastFrameWidth > 0 && d.IsApplicable(_lastFrameWidth, _lastFrameHeight) ? _lastFrameHeight : d.FrameHeight;
+            double step = h / 9.0;   // 縦に 9 マス
+            var grid = new System.Windows.Media.StreamGeometry();
+            using (var ctx = grid.Open())
+            {
+                void Line(double x0, double y0, double x1, double y1)
+                {
+                    const int n = 64;
+                    bool first = true;
+                    for (int i = 0; i <= n; i++)
+                    {
+                        var (x, y) = d.UndistortedToFrame(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, w, h);
+                        var p = new Point(x, y);
+                        if (first) { ctx.BeginFigure(p, false, false); first = false; }
+                        else ctx.LineTo(p, true, false);
+                    }
+                }
+                // 画面の外まで延ばす（樽型の歪みでは外側の線が画面に入ってくる）
+                int kx = (int)Math.Ceiling(w / 2.0 / step) + 2, ky = (int)Math.Ceiling(h / 2.0 / step) + 2;
+                for (int i = -kx; i <= kx; i++) Line(w / 2.0 + i * step, h / 2.0 - ky * step, w / 2.0 + i * step, h / 2.0 + ky * step);
+                for (int j = -ky; j <= ky; j++) Line(w / 2.0 - kx * step, h / 2.0 + j * step, w / 2.0 + kx * step, h / 2.0 + j * step);
+            }
+            grid.Freeze();
+            var pen = new System.Windows.Media.Pen(new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(200, 255, 230, 0)), 1.5);
+            pen.Freeze();
+            var group = new System.Windows.Media.DrawingGroup
+            {
+                ClipGeometry = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, w, h)),
+            };
+            // 映像と同じ大きさにそろえる（Stretch=Uniform でプレビューと重なる）
+            group.Children.Add(new System.Windows.Media.GeometryDrawing(System.Windows.Media.Brushes.Transparent, null, new System.Windows.Media.RectangleGeometry(new Rect(0, 0, w, h))));
+            group.Children.Add(new System.Windows.Media.GeometryDrawing(null, pen, grid));
+            group.Freeze();
+            imageDistortionGrid.Source = new System.Windows.Media.DrawingImage(group);
+            imageDistortionGrid.Visibility = Visibility.Visible;
+        }
+
+        private void UpdateSkyOpticsLabel()
+        {
+            var cam = _appSettings.SelectedCamera;
+            var lens = _appSettings.SelectedLens;
+            if (cam == null || lens == null)
+            {
+                labelSkyOptics.Text = "カメラ・レンズ未設定";
+                return;
+            }
+            int w = _lastFrameWidth > 0 ? _lastFrameWidth : 1920;
+            int h = _lastFrameHeight > 0 ? _lastFrameHeight : 1080;
+            var fov = FieldOfView.Compute(cam, lens, w, h);
+            var distortion = _appSettings.FindDistortion(cam.Name, lens.Name);
+            labelSkyOptics.Text = $"{cam.Name} / {lens.Name}" + (fov != null ? $"（縦 {fov.HeightDeg:F1}°）" : "") +
+                (distortion != null && distortion.IsApplicable(w, h) ? "・歪み補正済み" : "・歪み未測定");
+        }
+
         private void Cleanup()
         {
             _videoSource?.Dispose();
@@ -1644,6 +1989,8 @@ namespace HDMICapture.App
                 _videoSource?.Stop();
                 Cleanup();
                 _meteorController.Dispose();
+                CancelSkyLocate();
+                _frameStacker.Dispose();
                 StopMovie();
             }
             catch { }
