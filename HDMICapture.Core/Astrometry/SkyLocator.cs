@@ -57,6 +57,10 @@ public sealed record SkyLocateResult
     public LensDistortion? Calibration { get; init; }
     /// <summary>解の確かめの結果。</summary>
     public SolveCheck? Check { get; init; }
+    /// <summary>
+    /// 赤経・赤緯（度）→ 映像の座標（歪みの補正込み）。画面から大きく外れる・視野の反対側なら null。
+    /// </summary>
+    public Func<double, double, (double X, double Y)?>? SkyToFrame { get; init; }
     /// <summary>映像の画角（度、中心の画素の大きさから）。歪みを取った画像で解いたときは Solve の画角は広げた画像のもの。</summary>
     public double? FrameFieldWidthDeg { get; init; }
     public double? FrameFieldHeightDeg { get; init; }
@@ -175,7 +179,21 @@ public static class SkyLocator
             Success = true, StarCount = detected.Count, Solve = solve, Annotations = annotations, StackImagePath = path,
             Message = distortion != null && !corrected ? "解けました（歪みの補正に必要な恒星が足りず、補正なし）" : "解けました",
             Distortion = corrected ? distortion : null, Check = finalCheck, Calibration = calibration,
+            SkyToFrame = MakeSkyToFrame(solve.Wcs, toFrame, width, height),
             FrameFieldWidthDeg = solve.Wcs.PixelScaleArcsec * width / 3600, FrameFieldHeightDeg = solve.Wcs.PixelScaleArcsec * height / 3600,
+        };
+    }
+
+    private static Func<double, double, (double X, double Y)?> MakeSkyToFrame(Wcs wcs, Func<double, double, (double X, double Y)> toFrame, int width, int height)
+    {
+        // 歪みの式は画面の外では当てにならないので、少し外までに限る
+        double mx = width * 0.15, my = height * 0.15;
+        return (ra, dec) =>
+        {
+            if (wcs.SkyToPixel(ra, dec) is not { } p) return null;
+            var (ix, iy) = wcs.ToImage(p.X, p.Y);
+            if (ix < -mx || iy < -my || ix > width + mx || iy > height + my) return null;
+            return toFrame(ix, iy);
         };
     }
 

@@ -45,6 +45,8 @@
                     <Image Name="imagePreview" Stretch="Uniform"/>
                     <!-- 歪みグリッド(プレビューだけに重ねる。NDI・流星検出の映像には入らない) -->
                     <Image Name="imageDistortionGrid" Stretch="Uniform" IsHitTestVisible="False" Visibility="Collapsed"/>
+                    <!-- 赤経・赤緯の線(プレビューだけに重ねる) -->
+                    <Image Name="imageRaDecGrid" Stretch="Uniform" IsHitTestVisible="False" Visibility="Collapsed"/>
                 </Grid>
             </Border>
 
@@ -296,6 +298,9 @@
                     <CheckBox Name="checkBoxDistortionGrid" Content="歪みグリッド" VerticalAlignment="Center" FontSize="12" Margin="10,0,0,0"
                               Checked="CheckBoxDistortionGrid_Changed" Unchecked="CheckBoxDistortionGrid_Changed"
                               ToolTip="測定したレンズの歪みを格子で表示する(プレビューのみ。NDI 出力・流星検出には入らない)"/>
+                    <CheckBox Name="checkBoxRaDecGrid" Content="赤経・赤緯" VerticalAlignment="Center" FontSize="12" Margin="10,0,0,0"
+                              Checked="CheckBoxRaDecGrid_Changed" Unchecked="CheckBoxRaDecGrid_Changed"
+                              ToolTip="位置を特定した結果から、赤経 1h・赤緯 10° ごとの線を表示する(プレビューのみ。時間がたつと星とずれるので、その場合は再度位置を特定する)"/>
                     <Button Name="buttonSkySettings" Content="カメラ・レンズ..." Width="100" Height="24" Margin="12,0,0,0" Padding="0"
                             Click="ButtonSkySettings_Click"/>
                     <TextBlock Name="labelSkyOptics" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>

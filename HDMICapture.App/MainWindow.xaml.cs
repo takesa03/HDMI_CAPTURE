@@ -133,6 +133,7 @@ namespace HDMICapture.App
                 checkBoxSkyAnnotation.IsChecked = _appSettings.SkyAnnotationVisible;
                 _skyOverlay.Enabled = _appSettings.SkyAnnotationVisible;
                 checkBoxDistortionGrid.IsChecked = _appSettings.DistortionGridVisible;
+                checkBoxRaDecGrid.IsChecked = _appSettings.RaDecGridVisible;
                 SetSettingsPanelsCollapsed(_appSettings.SettingsPanelsCollapsed);
                 UpdateSkyOpticsLabel();
                 UpdateDistortionGrid();
@@ -903,6 +904,8 @@ namespace HDMICapture.App
                 // 停止したら天体位置の解析も止め、古い位置のアノテーションは消す(次に開始したときには空がずれている)。
                 CancelSkyLocate();
                 _skyOverlay.Clear();
+                _raDecGrid = null;
+                UpdateRaDecGrid();
                 labelSkyStatus.Text = "";
             }
             catch (Exception ex)
@@ -1820,6 +1823,8 @@ namespace HDMICapture.App
                     string time = stack.EndTime.ToString("HH:mm:ss");
                     string caption = $"Solved {time}  RA {FormatRaHm(solve.CenterRaDeg ?? 0)}  Dec {solve.CenterDecDeg:+0.0;-0.0}  FOV {fovW:F0}x{fovH:F0} deg";
                     _skyOverlay.SetResult(result.Annotations, width, height, caption);
+                    _raDecGrid = result.SkyToFrame is { } skyToFrame ? BuildRaDecGrid(skyToFrame, width, height) : null;
+                    UpdateRaDecGrid();
                     _lastSkyMeasurement = new SkyMeasurement(fovW, fovH, solve.PixelScaleArcsec ?? 0, width, height);
                     string distortion = result.Calibration is { } c
                         ? $"歪みを測定・保存しました（恒星 {c.MatchedStars} 個、残差 {c.RmsPx:F1}px、画面の隅で {c.CornerShiftPx(width, height):F0}px の補正）。"
@@ -1913,6 +1918,87 @@ namespace HDMICapture.App
             panelOverlaySettings.Visibility = v;
             panelSkySettings.Visibility = v;
             buttonToggleSettings.Content = collapsed ? "▼" : "▲";
+        }
+
+        // 直近の位置特定から作った赤経・赤緯の線（停止で消す）
+        private System.Windows.Media.DrawingImage? _raDecGrid;
+
+        private void CheckBoxRaDecGrid_Changed(object sender, RoutedEventArgs e)
+        {
+            UpdateRaDecGrid();
+            if (_isRestoringSettings) return;
+            _appSettings.RaDecGridVisible = checkBoxRaDecGrid.IsChecked == true;
+            AppConfig.Save(_appSettings);
+        }
+
+        private void UpdateRaDecGrid()
+        {
+            bool show = checkBoxRaDecGrid.IsChecked == true && _raDecGrid != null;
+            imageRaDecGrid.Source = show ? _raDecGrid : null;
+            imageRaDecGrid.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // 赤経 1h・赤緯 10° ごとの線を、映像の座標の曲線にする（位置を特定したときに一度だけ。WPF が描くので映像の処理には負荷がかからない）
+        private static System.Windows.Media.DrawingImage BuildRaDecGrid(Func<double, double, (double X, double Y)?> skyToFrame, int w, int h)
+        {
+            var color = System.Windows.Media.Color.FromArgb(200, 255, 70, 70);   // 赤
+            var brush = new System.Windows.Media.SolidColorBrush(color); brush.Freeze();
+            var pen = new System.Windows.Media.Pen(brush, 1.5); pen.Freeze();
+            var lines = new System.Windows.Media.StreamGeometry();
+            var labels = new System.Windows.Media.GeometryGroup();
+            var typeface = new System.Windows.Media.Typeface("Segoe UI");
+            double maxJump = Math.Max(w, h) * 0.1;
+
+            using (var ctx = lines.Open())
+            {
+                void Trace(IEnumerable<(double Ra, double Dec)> path, string label)
+                {
+                    bool open = false;
+                    Point? last = null;
+                    Point? best = null;
+                    double bestScore = -1;
+                    foreach (var (ra, dec) in path)
+                    {
+                        if (skyToFrame(ra, dec) is not { } q) { open = false; last = null; continue; }
+                        var pt = new Point(q.X, q.Y);
+                        if (open && last is { } l && (pt - l).Length > maxJump) open = false;
+                        if (!open) { ctx.BeginFigure(pt, false, false); open = true; }
+                        else ctx.LineTo(pt, true, false);
+                        last = pt;
+                        // ラベルは画面の内側（端から 40px 以上）で、中心から最も遠い点に置く
+                        if (pt.X > 40 && pt.Y > 40 && pt.X < w - 80 && pt.Y < h - 40)
+                        {
+                            double score = (pt - new Point(w / 2.0, h / 2.0)).Length;
+                            if (score > bestScore) { bestScore = score; best = pt; }
+                        }
+                    }
+                    if (best is { } b)
+                    {
+                        var text = new System.Windows.Media.FormattedText(label, System.Globalization.CultureInfo.InvariantCulture,
+                            FlowDirection.LeftToRight, typeface, 20, brush, 1.0);
+                        labels.Children.Add(text.BuildGeometry(new Point(b.X + 4, b.Y - 22)));
+                    }
+                }
+                const double step = 0.25;
+                for (int hour = 0; hour < 24; hour++)
+                {
+                    double ra = hour * 15;
+                    Trace(Enumerable.Range(0, (int)(178 / step) + 1).Select(i => (ra, -89 + i * step)), $"{hour}h");
+                }
+                for (int dec = -80; dec <= 80; dec += 10)
+                {
+                    double d = dec;
+                    Trace(Enumerable.Range(0, (int)(360 / step) + 1).Select(i => (i * step, d)), dec == 0 ? "0°" : $"{dec:+0;-0}°");
+                }
+            }
+            lines.Freeze();
+            labels.Freeze();
+            var group = new System.Windows.Media.DrawingGroup { ClipGeometry = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, w, h)) };
+            group.Children.Add(new System.Windows.Media.GeometryDrawing(System.Windows.Media.Brushes.Transparent, null, new System.Windows.Media.RectangleGeometry(new Rect(0, 0, w, h))));
+            group.Children.Add(new System.Windows.Media.GeometryDrawing(null, pen, lines));
+            group.Children.Add(new System.Windows.Media.GeometryDrawing(brush, null, labels));
+            group.Freeze();
+            return new System.Windows.Media.DrawingImage(group);
         }
 
         private void CheckBoxDistortionGrid_Changed(object sender, RoutedEventArgs e)
