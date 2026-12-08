@@ -135,7 +135,11 @@
         </Grid>
 
         <!-- 下部: NDI設定、デバイス選択、情報表示、コントロールボタン -->
-        <Grid Grid.Row="2" Margin="12">
+        <DockPanel Grid.Row="2" Margin="12">
+        <Button Name="buttonToggleSettings" DockPanel.Dock="Left" Content="▲" Width="30" Height="30" Padding="0" Margin="0,0,12,0" FontSize="12"
+                VerticalAlignment="Center" Click="ButtonToggleSettings_Click"
+                ToolTip="流星検出・オーバーレイ・天体位置の設定を折りたたんで、プレビューを大きくする"/>
+        <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
@@ -194,9 +198,10 @@
                 <Button Name="buttonStop" Content="停止" Width="80" Height="35" Click="ButtonStop_Click" Background="#F44336" Foreground="White" FontSize="13" IsEnabled="False" Margin="5,0,0,0"/>
             </StackPanel>
         </Grid>
+        </DockPanel>
 
         <!-- 流星検出設定 -->
-        <Border Grid.Row="3" BorderThickness="1,1,1,0" BorderBrush="#4A4A4A" Margin="12,0,12,12" Padding="10,6" Background="{StaticResource PanelBackgroundBrush}">
+        <Border Name="panelMeteorSettings" Grid.Row="3" BorderThickness="1,1,1,0" BorderBrush="#4A4A4A" Margin="12,0,12,12" Padding="10,6" Background="{StaticResource PanelBackgroundBrush}">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -241,7 +246,7 @@
         </Border>
 
         <!-- オーバーレイ描画設定 -->
-        <Border Grid.Row="4" BorderThickness="1,0,1,1" BorderBrush="#4A4A4A" Margin="12,0,12,12" Padding="10,6" Background="{StaticResource PanelBackgroundBrush}">
+        <Border Name="panelOverlaySettings" Grid.Row="4" BorderThickness="1,0,1,1" BorderBrush="#4A4A4A" Margin="12,0,12,12" Padding="10,6" Background="{StaticResource PanelBackgroundBrush}">
             <StackPanel Orientation="Horizontal">
                 <Label Padding="0" VerticalAlignment="Center" FontSize="12">Overlay:</Label>
 
@@ -275,7 +280,7 @@
         </Border>
 
         <!-- 天体位置(数秒の平均画像をプレートソルブし、写っている天体をプレビューと NDI に重ねる) -->
-        <Border Grid.Row="5" BorderThickness="1" BorderBrush="#4A4A4A" Margin="12,0,12,12" Padding="10,6" Background="{StaticResource PanelBackgroundBrush}">
+        <Border Name="panelSkySettings" Grid.Row="5" BorderThickness="1" BorderBrush="#4A4A4A" Margin="12,0,12,12" Padding="10,6" Background="{StaticResource PanelBackgroundBrush}">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                     <Label Padding="0" VerticalAlignment="Center" FontSize="12">天体位置:</Label>

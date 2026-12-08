@@ -133,6 +133,7 @@ namespace HDMICapture.App
                 checkBoxSkyAnnotation.IsChecked = _appSettings.SkyAnnotationVisible;
                 _skyOverlay.Enabled = _appSettings.SkyAnnotationVisible;
                 checkBoxDistortionGrid.IsChecked = _appSettings.DistortionGridVisible;
+                SetSettingsPanelsCollapsed(_appSettings.SettingsPanelsCollapsed);
                 UpdateSkyOpticsLabel();
                 UpdateDistortionGrid();
 
@@ -1896,6 +1897,24 @@ namespace HDMICapture.App
         }
 
         // 選択中のカメラ・レンズと、計算した画角(映像が無ければ 1920×1080 として)を表示する。
+        private void ButtonToggleSettings_Click(object sender, RoutedEventArgs e)
+        {
+            bool collapse = panelMeteorSettings.Visibility == Visibility.Visible;
+            SetSettingsPanelsCollapsed(collapse);
+            _appSettings.SettingsPanelsCollapsed = collapse;
+            AppConfig.Save(_appSettings);
+        }
+
+        // 流星検出・オーバーレイ・天体位置の設定パネルをまとめて折りたたむ（空いた分はプレビューの行(*)が広がる）
+        private void SetSettingsPanelsCollapsed(bool collapsed)
+        {
+            var v = collapsed ? Visibility.Collapsed : Visibility.Visible;
+            panelMeteorSettings.Visibility = v;
+            panelOverlaySettings.Visibility = v;
+            panelSkySettings.Visibility = v;
+            buttonToggleSettings.Content = collapsed ? "▼" : "▲";
+        }
+
         private void CheckBoxDistortionGrid_Changed(object sender, RoutedEventArgs e)
         {
             UpdateDistortionGrid();

@@ -42,6 +42,8 @@ namespace HDMICapture.App
         public bool SkyAnnotationVisible { get; set; } = true;
         /// <summary>歪みグリッドをプレビューに重ねる。</summary>
         public bool DistortionGridVisible { get; set; }
+        /// <summary>流星検出以下の設定パネルを折りたたむ（プレビューを大きくする）。</summary>
+        public bool SettingsPanelsCollapsed { get; set; }
         /// <summary>カメラとレンズの組み合わせごとの、キャリブレーションで求めた歪み。</summary>
         public List<LensDistortion> LensDistortions { get; set; } = new();
 

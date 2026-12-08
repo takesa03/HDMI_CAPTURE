@@ -51,6 +51,22 @@ HDMIキャプチャデバイス(またはRTSPストリーミング/既存動画�
 
 [`OverlayRenderer`](HDMICapture.Core/OverlayRenderer.cs)が映像右下に検出件数・時刻などをOpenCV内蔵フォント(Hershey系)で焼き込む。フォント種類・サイズ倍率・左右マージンをUI下部のスライダーで調整可能。
 
+### 天体アノテーション(位置の特定)
+
+固定したカメラの映像に、写っている恒星・メシエ天体・NGC/IC天体の名前を重ねて表示する(目安の表示)。UI下部の「天体位置」の行から操作する。
+
+- **位置を特定**: 映像を数秒間(既定5秒)加算平均してノイズを減らし、星が一定数(既定30個)以上写っていれば[ASTAP](https://www.hnsky.org/astap.htm)でプレートソルブして天空上の位置を求め、天体名をプレビューとNDI出力に重ねる。流星検出・加算平均にはオーバーレイを描く前の生のフレームを渡すため、検出には影響しない。「表示」チェックでON/OFF
+- **誤った解の除外**: 名前のある明るい恒星の予測位置に実際に星が写っているかを照合し、合わない解や画角が設定と大きく違う解は捨てて、ASTAPの条件(画角のヒント・使う星の数)を変えて解き直す。結果は「照合 16/22(ずれ 0.7px)」のようにステータスに表示
+- **歪みを測定**: 広角レンズでは画面の端で注釈が数十画素ずれるため、星の多い晴れた空で一度実行すると、カメラとレンズの組み合わせごとの放射状の歪みを求めて保存する。以降の「位置を特定」では保存した補正を固定で使う(試験動画で画面の端のずれが中央値約20px→約1〜2px)
+- **歪みグリッド**: 測定した歪みで曲げた格子をプレビューだけに重ねる(WPF側の表示でNDI出力・流星検出には入らない)
+- **カメラ・レンズ設定**: センサーサイズ・クロップ倍率・焦点距離・アダプター倍率から画角を計算してASTAPのヒントにする。直近の位置特定の実測から焦点距離を補正する「焦点距離に反映」、測定済みの歪みの確認・削除、ASTAPのパス、平均する秒数、表示する数(恒星は明るい順、メシエ・NGC/ICなどは別枠)を設定できる
+- **負荷への配慮**: 処理はボタンを押したときだけ。ASTAPは最低優先度・CPUの半分までの別プロセスで実行し、注釈は位置を特定したときに一度描いておいて毎フレームは合成するだけ(FHDで約0.2ms)
+- **制限**: 時間経過による星の移動(日周運動・経緯台の視野回転)には追従しないため、時間がたったら再度「位置を特定」する。魚眼レンズ・星座線には未対応。恒星はカタログ(ASTAP付属の`deep_sky.csv`)にあるIAU固有名の恒星のみ
+
+### 設定パネルの折りたたみ
+
+下部の操作列の一番左にある「▲」ボタンで、流星検出・オーバーレイ・天体位置の設定パネルをまとめて折りたたみ、空いた分だけプレビューを大きくする(「▼」で元に戻す)。折りたたんだ状態は保存され、次回起動時も引き継がれる。
+
 ### 設定の永続化
 
 UIの各種設定(NDI名、露出秒数、マスクパス、オーバーレイ設定、採番出力フォント等)は[`AppConfig`](HDMICapture.App/AppConfig.cs)経由で`%AppData%\HDMICapture\settings.json`へ自動保存され、次回起動時に復元される。
@@ -62,6 +78,7 @@ HDMI_CAPTURE/
 ├── HDMICapture.App/       WPFアプリ本体(UI・設定・エントリポイント)
 │   ├── MainWindow.xaml(.cs)         メイン画面(4モード切替・プレビュー・検出パネル)
 │   ├── NumberedExportWindow.xaml(.cs) 採番出力ダイアログ
+│   ├── CameraLensWindow.xaml(.cs)   カメラ・レンズ・位置特定の設定ダイアログ
 │   ├── AppConfig.cs                 設定の読み書き(%AppData%\HDMICapture\settings.json)
 │   └── App.xaml(.cs)                アプリ全体のダーク系配色リソース・未処理例外ハンドリング
 └── HDMICapture.Core/      映像処理・検出ロジック(UI非依存の再利用可能な部分)
@@ -80,7 +97,16 @@ HDMI_CAPTURE/
     ├── NumberedExporter.cs          採番出力(GDI+による実フォント描画)
     ├── OverlayRenderer.cs           映像への情報オーバーレイ焼き込み
     ├── NdiSender.cs                 NDI映像・音声送出
-    └── AudioCapture.cs              WASAPI音声キャプチャ
+    ├── AudioCapture.cs              WASAPI音声キャプチャ
+    └── Astrometry/                  天体アノテーション
+        ├── FrameStacker.cs              映像の加算平均
+        ├── StarCounter.cs               星の検出
+        ├── AstapSolver.cs / FitsWriter.cs  ASTAPによるプレートソルブ
+        ├── SkyLocator.cs                位置特定の流れ(照合・歪み補正)
+        ├── LensDistortion.cs / DistortionModel.cs  レンズの歪みの測定・補正
+        ├── CameraOptics.cs              カメラ・レンズと画角の計算
+        ├── Wcs.cs / FitsHeader.cs / DeepSkyCatalog.cs / Annotator.cs  座標変換・天体カタログ
+        └── SkyAnnotationOverlay.cs      映像への注釈の合成
 ```
 
 ## 動作環境・必要ソフトウェア
@@ -88,6 +114,7 @@ HDMI_CAPTURE/
 - Windows 11(Windows 10 1809以降でも動作する想定)
 - .NET 8 SDK(`net8.0-windows10.0.19041.0`, WPF)
 - [NewTek NDI SDK](https://ndi.video/for-developers/ndi-sdk/)(ランタイムがインストールされ、環境変数`NDI_RUNTIME_DIR_V6`等でパスが解決できること。未インストールでもアプリは起動するが、NDI送出は無効化される)
+- 天体アノテーションを使う場合: [ASTAP](https://www.hnsky.org/astap.htm)(`astap_cli.exe`)と星データベース。広角(画角20°以上)ではW08データベースが必要
 - HDMIキャプチャデバイス(MSMFで認識されるUVC対応機器)、またはRTSP対応ネットワークカメラ(ATOM Cam2等)
 
 ## ビルド・実行
