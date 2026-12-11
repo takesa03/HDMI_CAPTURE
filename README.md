@@ -19,6 +19,14 @@ HDMIキャプチャデバイス(またはRTSPストリーミング/既存動画�
 | ファイルモード | 既存の動画ファイル(指定した撮影開始日時から) | [`FileVideoCapture`](HDMICapture.Core/FileVideoCapture.cs) |
 | ATOMCamモード | ATOM Camの録画フォルダ(`yyyyMMdd/hh/mm.mp4`)を日時順に連結再生 | [`AtomCamVideoCapture`](HDMICapture.Core/AtomCamVideoCapture.cs) |
 
+ストリーミングモードは外部の[FFmpeg](https://ffmpeg.org/)(`ffmpeg.exe`、5以降)でRTSPを受信する([`FfmpegFrameReader`](HDMICapture.Core/FfmpegFrameReader.cs))。OpenCV同梱のFFmpeg 4.4はATOM CamのRTSP、特にインターネット越し(TCP)をほぼ開けないため。
+
+- `ffmpeg.exe`はアプリのフォルダ、PATH、wingetの場所(`winget install Gyan.FFmpeg`)の順に自動で探す。別の場所のものを使うときは`settings.json`の`FfmpegPath`で指定する。見つからなければOpenCVで受信する
+- インターネット越しにつなぐときは「TCP」にチェックを入れ(既定でオン)、ルーターではRTSPのポートを**TCP**で転送する
+- ホスト名は先にIPv4アドレスに解決してから接続する(DDNSのアドレスが変わったときは失敗が続くと解決し直す)
+- 接続は裏で行い、つながるまで「● 開始中」と表示する(待っている間も「停止」で中止できる)。映像が5秒届かなければつなぎ直す(間隔は0.5〜5秒で少しずつ延ばす)。90秒つながらなければ止まる
+- 接続のログは`%AppData%\HDMICapture\logs\rtsp-yyyyMMdd.log`
+
 ファイルモード/ATOMCamモードは実時間を待たずに高速で読み進め、フレームのタイムスタンプは実時刻の代わりに「開始日時 + フレーム番号/fps」から算出することで、既存動画の一括処理(流星の後解析)に使える。
 
 ### NDI映像・音声送出
@@ -85,7 +93,8 @@ HDMI_CAPTURE/
 └── HDMICapture.Core/      映像処理・検出ロジック(UI非依存の再利用可能な部分)
     ├── IVideoSource.cs              映像ソースの共通インターフェース
     ├── VideoCapture.cs              HDMIキャプチャ(OpenCvVideoCapture, MSMF)
-    ├── StreamingVideoCapture.cs     RTSPストリーミング(再接続対応)
+    ├── StreamingVideoCapture.cs     RTSPストリーミング(外部のffmpeg.exe・TCP・自動再接続)
+    ├── FfmpegFrameReader.cs         ffmpeg.exeによるRTSP受信(YUV420→BGRA)とffmpeg.exeの検索
     ├── FileVideoCapture.cs          動画ファイル読み込み
     ├── AtomCamVideoCapture.cs       ATOM Cam録画フォルダの連結読み込み
     ├── DirectShowCapture.cs / DirectShowDeviceEnumerator.cs / DirectShowInterop.cs
@@ -116,6 +125,7 @@ HDMI_CAPTURE/
 - .NET 8 SDK(`net8.0-windows10.0.19041.0`, WPF)
 - [NewTek NDI SDK](https://ndi.video/for-developers/ndi-sdk/)(ランタイムがインストールされ、環境変数`NDI_RUNTIME_DIR_V6`等でパスが解決できること。未インストールでもアプリは起動するが、NDI送出は無効化される)
 - 天体アノテーションを使う場合: [ASTAP](https://www.hnsky.org/astap.htm)(`astap_cli.exe`)と星データベース。広角(画角20°以上)ではW08データベースが必要
+- ストリーミングモードを使う場合: [FFmpeg](https://ffmpeg.org/) 5以降(`winget install Gyan.FFmpeg`で入る)
 - HDMIキャプチャデバイス(MSMFで認識されるUVC対応機器)、またはRTSP対応ネットワークカメラ(ATOM Cam2等)
 
 ## ビルド・実行

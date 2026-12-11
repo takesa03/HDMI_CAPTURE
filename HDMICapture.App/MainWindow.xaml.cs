@@ -127,6 +127,7 @@ namespace HDMICapture.App
 
                 if (!string.IsNullOrWhiteSpace(_appSettings.RtspUrl))
                     textBoxRtspUrl.Text = _appSettings.RtspUrl;
+                checkBoxRtspTcp.IsChecked = _appSettings.RtspUseTcp;
 
                 checkBoxAudioEnabled.IsChecked = _appSettings.AudioEnabled;
                 checkBoxMeteorDetection.IsChecked = _appSettings.MeteorDetectionEnabled;
@@ -193,6 +194,13 @@ namespace HDMICapture.App
         {
             if (_isRestoringSettings) return;
             _appSettings.NdiName = textBoxNDIName.Text;
+            AppConfig.Save(_appSettings);
+        }
+
+        private void CheckBoxRtspTcp_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_isRestoringSettings || _appSettings == null) return;
+            _appSettings.RtspUseTcp = checkBoxRtspTcp.IsChecked == true;
             AppConfig.Save(_appSettings);
         }
 
@@ -402,6 +410,7 @@ namespace HDMICapture.App
             buttonStop.IsEnabled = true;
             comboBoxDevices.IsEnabled = false;
             textBoxRtspUrl.IsEnabled = false;
+            checkBoxRtspTcp.IsEnabled = false;
             radioModeCapture.IsEnabled = false;
             radioModeFile.IsEnabled = false;
             radioModeStreaming.IsEnabled = false;
@@ -762,13 +771,30 @@ namespace HDMICapture.App
                 // 多いため、検出動画への日時タイムコードの焼き込みは行わない。
                 _meteorController.DrawTimecodeOverlay = false;
 
-                var streamSource = new StreamingVideoCapture(url);
+                // 接続方式は ATOMCamFinder で実績のあるもの(外部の ffmpeg.exe・TCP・IPv4 への名前解決・自動再接続)
+                var streamSource = new StreamingVideoCapture(url, checkBoxRtspTcp.IsChecked == true, _appSettings.FfmpegPath);
                 streamSource.FrameReceived += VideoSource_FrameReceived;
                 streamSource.ErrorOccurred += VideoSource_ErrorOccurred;
+                streamSource.StatusChanged += (s, msg) => Dispatcher.BeginInvoke(() =>
+                {
+                    if (ReferenceEquals(_videoSource, streamSource)) labelInfo.Text = msg;
+                });
                 _videoSource = streamSource;
 
-                // RTSP接続(初回)はStart()内で同期的に行われ、失敗時は例外を投げる。
+                // 接続は受信スレッドで行い、つながらなければ間隔を延ばしながら試し続ける。最初の映像が届くまで待つ
+                // (インターネット越しでは開くのに 10 秒ほどかかることがある)。待っている間も「停止」で中止できる。
+                SetStartingUi($"ストリーミング: 接続中…（{(streamSource.UsesFfmpeg ? "ffmpeg" : "OpenCV")}、{(checkBoxRtspTcp.IsChecked == true ? "TCP" : "UDP")}）");
                 _videoSource.Start();
+                bool connected = await streamSource.WaitForFirstFrameAsync(TimeSpan.FromSeconds(90));
+                if (!ReferenceEquals(_videoSource, streamSource) || !streamSource.IsRunning)
+                    return;   // 待っている間に停止された
+                if (!connected)
+                {
+                    MessageBox.Show($"RTSP に接続できませんでした（90 秒）。\nURL・ポートの転送・TCP の設定を確認してください。\nログ: {StreamingVideoCapture.LogDirectory}",
+                        "エラー", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    StopAndResetUi();
+                    return;
+                }
 
                 int width = streamSource.ActualWidth > 0 ? streamSource.ActualWidth : 1920;
                 int height = streamSource.ActualHeight > 0 ? streamSource.ActualHeight : 1080;
@@ -788,7 +814,7 @@ namespace HDMICapture.App
                     ndiName = "HDMI Capture";
 
                 _ndiSender = new NdiSender(ndiName, width, height, fps);
-                labelCaptureInfo.Text = $"ストリーミング: {width}x{height} @ {fps:F1} fps (申告値 {declaredFps:F1} fps)";
+                labelCaptureInfo.Text = $"ストリーミング: {width}x{height} @ {fps:F1} fps (申告値 {declaredFps:F1} fps、{(streamSource.UsesFfmpeg ? "ffmpeg" : "OpenCV")})";
                 _captureFps = fps;
                 _captureHeight = height;
 
@@ -894,6 +920,7 @@ namespace HDMICapture.App
                 datePickerStartTime.IsEnabled = true;
                 textBoxStartTimeOfDay.IsEnabled = true;
                 textBoxRtspUrl.IsEnabled = true;
+                checkBoxRtspTcp.IsEnabled = true;
                 buttonSelectAtomCamFolder.IsEnabled = true;
 
                 _isFileMode = false;
@@ -1026,7 +1053,8 @@ namespace HDMICapture.App
 
         private void VideoSource_ErrorOccurred(object? sender, string error)
         {
-            Dispatcher.Invoke(() =>
+            // 受信スレッドから呼ばれる。Invoke で待つと、UI スレッドが停止処理で受信スレッドの終了を待っているときに止まるので BeginInvoke
+            Dispatcher.BeginInvoke(() =>
             {
                 labelInfo.Text = $"エラー: {error}";
             });

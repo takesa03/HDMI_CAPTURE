@@ -186,6 +186,9 @@
                 <Label Padding="0" VerticalAlignment="Center" FontSize="12">RTSP URL:</Label>
                 <TextBox Name="textBoxRtspUrl" Width="260" Height="28" Padding="5" Margin="5,0,0,0" VerticalAlignment="Center"
                          Text="rtsp://" TextChanged="TextBoxRtspUrl_TextChanged"/>
+                <CheckBox Name="checkBoxRtspTcp" Content="TCP" VerticalAlignment="Center" FontSize="12" Margin="8,0,0,0" IsChecked="True"
+                          Checked="CheckBoxRtspTcp_Changed" Unchecked="CheckBoxRtspTcp_Changed"
+                          ToolTip="RTSP を TCP で受信する(インターネット越しでは必須。ルーターでは RTSP のポートを TCP で転送する)"/>
             </StackPanel>
 
             <!-- 情報表示 -->

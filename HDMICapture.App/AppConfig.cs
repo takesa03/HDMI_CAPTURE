@@ -21,6 +21,10 @@ namespace HDMICapture.App
         public string OverlayFontFace { get; set; } = "HersheySimplex";
         public bool MeteorDetectionEnabled { get; set; } = true;
         public string? RtspUrl { get; set; }
+        /// <summary>RTSP を TCP で受信する(インターネット越しでは必須)。</summary>
+        public bool RtspUseTcp { get; set; } = true;
+        /// <summary>RTSP の受信に使う ffmpeg.exe(空なら自動で探す。見つからなければ OpenCV で受信)。</summary>
+        public string? FfmpegPath { get; set; }
         public string? ReviewFolder { get; set; }
 
         public string NumberedExportFontFamily { get; set; } = "Segoe UI";
